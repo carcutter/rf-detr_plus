@@ -1,0 +1,68 @@
+<!doctype html>
+<!--
+  RF-DETR+ dataset viewer — static page, no build step.
+  Loads manifest.json (built by build_viewer_manifest.py) and renders image
+  tiles with COCO bounding-box overlays. Serve via tools/serve.py from the repo
+  root so the /data/... image paths resolve (file:// works but browsers block
+  the local image reads via CORS).
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RF-DETR+ Dataset Viewer</title>
+    <style>
+      :root { color-scheme: dark; }
+      body { margin: 0; font-family: system-ui, sans-serif; background: #14171c; color: #e6e6e6; }
+      header { padding: 12px 16px; background: #1c2026; position: sticky; top: 0; z-index: 5; border-bottom: 1px solid #2c3138; }
+      h1 { font-size: 16px; margin: 0 0 8px; }
+      .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 13px; }
+      .bar label { display: flex; gap: 4px; align-items: center; }
+      select, input { background: #0f1216; color: #e6e6e6; border: 1px solid #333; border-radius: 4px; padding: 4px 6px; font-size: 13px; }
+      #stats { color: #9aa4b2; }
+      #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(256px, 1fr)); gap: 10px; padding: 12px; }
+      .tile { background: #1c2026; border: 1px solid #2c3138; border-radius: 6px; overflow: hidden; cursor: pointer; }
+      .tile canvas { width: 100%; display: block; background: #000; }
+      .tile .meta { padding: 6px 8px; font-size: 12px; color: #9aa4b2; display: flex; justify-content: space-between; }
+      .tile .empty { color: #e06c6c; font-weight: 600; }
+      #pager { display: flex; gap: 10px; align-items: center; justify-content: center; padding: 12px; font-size: 13px; }
+      button { background: #2a2f37; color: #e6e6e6; border: 1px solid #3a414b; border-radius: 4px; padding: 5px 10px; cursor: pointer; }
+      button:disabled { opacity: 0.4; cursor: default; }
+      #modal { position: fixed; inset: 0; background: rgba(0,0,0,0.9); display: none; align-items: center; justify-content: center; z-index: 10; }
+      #modal.open { display: flex; }
+      #modal .inner { max-width: 95vw; max-height: 95vh; display: flex; flex-direction: column; gap: 8px; }
+      #modal canvas { max-width: 95vw; max-height: 80vh; object-fit: contain; border: 1px solid #333; }
+      #modal table { font-size: 13px; border-collapse: collapse; }
+      #modal td { padding: 2px 10px; border-bottom: 1px solid #2c3138; }
+      #modal td:first-child { color: #9aa4b2; }
+      .nav { display: flex; justify-content: space-between; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>RF-DETR+ Dataset Viewer</h1>
+      <div class="bar">
+        <label>Dataset <select id="f-dataset"><option value="">all</option></select></label>
+        <label>Split <select id="f-split"><option value="">all</option></select></label>
+        <label>Search <input id="f-search" type="text" placeholder="filename substring" /></label>
+        <label><input id="f-empty" type="checkbox" /> only empty (0 boxes)</label>
+        <label>Per page <select id="f-pagesize"><option>24</option><option>48</option><option>96</option></select></label>
+        <span id="stats"></span>
+      </div>
+    </header>
+    <div id="grid"></div>
+    <div id="pager">
+      <button id="prev">‹ Prev</button>
+      <span id="page-label"></span>
+      <button id="next">Next ›</button>
+    </div>
+    <div id="modal">
+      <div class="inner">
+        <div class="nav"><button id="m-prev">‹</button><button id="m-close">close ✕</button><button id="m-next">›</button></div>
+        <canvas id="m-canvas"></canvas>
+        <table id="m-meta"></table>
+      </div>
+    </div>
+    <script src="viewer.js"></script>
+  </body>
+</html>

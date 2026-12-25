@@ -158,3 +158,12 @@ debugging/
 
 # model weights
 *.pth
+
+# training scaffold artifacts (regenerable)
+runs/
+reports/
+out/
+wandb/
+*.onnx
+data/index.csv
+tools/viewer/manifest.json

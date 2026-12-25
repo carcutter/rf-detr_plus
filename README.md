@@ -82,6 +82,139 @@ model = RFDETRXLarge(accept_platform_model_license=True)
 model.train(dataset_dir="path/to/dataset", epochs=50, lr=1e-4)
 ```
 
+## Training scaffold
+
+This repo ships a reproducible fine-tuning harness for the car-parts detection
+dataset, built around the base `rfdetr` training stack. All commands run through
+`uv`; training/tooling deps live in the `train` dependency group
+(`uv sync --group train`). It is an object-detection task — metrics are
+**mAP / F1**, there is no segmentation Contour mIoU.
+
+**End-to-end smoke test.** `./smoke_test.sh` runs the whole pipeline (train →
+viewer manifest → predict-folder → metrics report → ONNX export + parity) on a
+tiny subset to validate the plumbing. It runs on CPU here (the GPU driver is
+older than the installed CUDA-13 torch build) with W&B in offline mode.
+
+### 1. Dataset CSV index
+
+```bash
+uv run python build_dataset_csv.py --root data
+```
+
+Scans the RF-DETR COCO dataset (`data/processed/car_parts_det_rfdetr/{train,valid,test}`)
+and writes `data/index.csv` with columns `image_path`, `label_path`, `dataset`
+(source, parsed from the filename prefix before `__`), `split`, `n_boxes`,
+`width`, `height`. Missing images are reported per-dataset, never silently
+dropped. Use `--include <substring>` to scope to a source dataset. The training
+entry point exposes `--val_split` (default `0.2`) and `--csv_split_seed`
+(default `42`) for reproducible CSV-pool / smoke-subset splits (same seed ⇒ same
+split); standard training uses the dataset's own `train`/`valid` dirs.
+
+### 2. Training + experiment logging
+
+```bash
+uv run --group train python train.py --config configs/default.yaml --logger both
+```
+
+Wraps `model.train()`. `--logger {tensorboard,wandb,both}` (default `both`) maps
+onto rfdetr's native loggers. **W&B** needs `WANDB_API_KEY` in the environment
+(and optionally `WANDB_PROJECT`; the project is also set via `--project`); use
+`WANDB_MODE=offline` to log without an account. Per-epoch scalars logged by
+rfdetr's `COCOEvalCallback` / model module: `train/loss`, `val/loss`,
+`val/mAP_50`, `val/mAP_50_95`, `val/mAP_75`, `val/mAR`, `val/F1`,
+`val/precision`, `val/recall`, `train/lr`. `--smoke_test N` caps each split to N
+batches and forces a single short epoch. View TensorBoard locally with
+`uv run --group train tensorboard --logdir runs/`.
+
+### 3. Dataset viewer
+
+```bash
+uv run python tools/viewer/build_viewer_manifest.py   # [--limit N] [--datasets ...] [--splits ...]
+```
+
+Builds `tools/viewer/manifest.json` from `data/index.csv`. Open the viewer at
+`/tools/viewer/` once the server (below) is running. The filter bar offers a
+dataset dropdown, split dropdown, filename search, and an "only empty (0 boxes)"
+toggle; tiles render images with COCO box overlays and a click opens a full-res
+modal. **Scan ~200 random samples before launching a long training run** — it
+surfaces empty/mislabeled boxes and source-domain quirks early.
+
+### 4. Metrics report
+
+```bash
+uv run --group train python tools/report.py --checkpoint <pth> --top_n 16   # [--split valid] [--max_samples N]
+```
+
+Evaluates a checkpoint and writes a self-contained `reports/<model>_<timestamp>/report.html`
+(inline CSS + base64 thumbnails — safe to email or zip). Covers summary metrics,
+a per-source-dataset breakdown, a per-image mAP@50 histogram, and best/worst
+examples (GT green, predictions per-class). `--val_split` / `--csv_split_seed`
+must match the training run to evaluate the right held-out set.
+
+### 5. Predict on a folder
+
+```bash
+uv run --group train python tools/predict_folder.py --checkpoint <pth> --input_dir <dir> --out <dir> \
+    [--threshold 0.5] [--ext png,jpg,jpeg] [--limit N]
+```
+
+Writes `<out>/overlays/<stem>.png` (box overlays) and `<out>/index.html`.
+Inference goes through `model.predict()`, which applies the model's own
+training-time preprocessing (square pad-and-resize at the model resolution,
+ImageNet normalization) — reusing that path is deliberate, since preprocessing
+drift is the #1 cause of "great val metrics, garbage real-world predictions".
+
+### 6. Local viewer server
+
+```bash
+uv run python tools/serve.py [--port 8765] [--root .] [--open]
+```
+
+Serves the repo root (default port `8765`, falling back to the next free port up
+to `+50`). Prints two URLs: `/tools/viewer/` (dataset viewer) and `/reports/`
+(HTML reports). Needed because `file://` blocks loading local images via CORS.
+
+### 7. YAML config
+
+Precedence: **`argparse defaults < --config yaml < CLI flags`** (CLI always
+wins). Configs live in `configs/`, with `configs/default.yaml` as the canonical
+example. YAML keys must match a flag's `dest` 1:1 — a typo like `batchsize: 16`
+raises `SystemExit` listing the unknown keys. The resolved config is dumped to
+`runs/<run>/config.resolved.yaml` at the start of training. `--config` is
+accepted by `train.py`, `tools/report.py`, `tools/predict_folder.py`,
+`tools/export_onnx.py`, and `tools/find_max_batch_size.py`.
+
+### 8. ONNX export
+
+```bash
+uv run --group train python tools/export_onnx.py --checkpoint <pth> \
+    [--input_size H,W] [--batch dynamic|N] [--opset 17] [--check / --no-check] [--check_tol T]
+```
+
+Wraps rfdetr's native exporter, writes the `.onnx` plus a sidecar `<out>.json`
+with the preprocessing assumptions (`mean`, `std`, `input_size`, `threshold`) —
+downstream consumers should read this rather than guess. `--check` is **on by
+default** and asserts `max |torch_out − onnx_out| < tol` (default `1e-3`).
+`--input_size` must be divisible by the variant's grid (`patch_size × num_windows`
+= 20 for XLarge, 40 for 2XLarge); export at the model's training resolution so
+the positional-encoding interpolation is identity. Switch to `onnxruntime-gpu`
+for CUDA deployment targets.
+
+### 9. Max batch size
+
+```bash
+uv run --group train python tools/find_max_batch_size.py [--input_size H,W] [--safe] [--out result.yaml]
+```
+
+Probes the largest **power-of-2** training batch size (real forward + backward +
+optimizer step) until CUDA OOMs; the reported ceiling has a built-in 2× margin
+(the next power up already OOM'd), and `--safe` reports one power below.
+`--no_backward` gives an inference-only number that is **not** safe as a training
+batch size. Re-run after a model/resolution/GPU change. The result is a
+**suggestion** — paste it into `configs/*.yaml` as `batch_size:` after eyeballing
+(it is never auto-applied). Requires a CUDA GPU; on a host without one it reports
+that and exits.
+
 ## Documentation
 
 Visit the [RF-DETR documentation website](https://rfdetr.roboflow.com) to learn more about training, export, deployment, and the full model lineup.

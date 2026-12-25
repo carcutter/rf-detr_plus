@@ -1,0 +1,37 @@
+# RF-DETR+ fine-tune config — car-parts detection.
+#
+# Every key matches a train.py argparse flag (dest) 1:1. Unknown keys raise
+# SystemExit. Precedence: argparse defaults < this file < CLI flags.
+#   uv run --group train python train.py --config configs/default.yaml
+
+# Model variant: xlarge | 2xlarge
+model: xlarge
+
+# Dataset (RF-DETR COCO layout: train/valid/test + _annotations.coco.json)
+dataset_dir: data/processed/car_parts_det_rfdetr
+output_dir: runs
+
+# Training hyperparameters
+epochs: 100
+batch_size: 8 # bf16 probe ceiling was 16, but real training OOM'd in epoch 1 (EMA/AdamW + multi-scale + fragmentation); 8 is safe
+grad_accum_steps: 2 # effective batch = 16 (unchanged), so LR recipe holds; peak memory ~ batch 8
+lr: 1.0e-4
+lr_encoder: 1.5e-4
+num_workers: 8 # parallelize data loading (GPU was underutilized at 2)
+pin_memory: true # faster host->GPU transfers (train + val loaders)
+persistent_workers: true # keep the 8 workers alive across epochs (train + val)
+
+# Archive-checkpoint cadence (epochs). rfdetr keeps every archive checkpoint
+# (~1.9 GB each), so keep this >1 to avoid filling the disk over a long run.
+checkpoint_interval: 10
+
+# Reproducible CSV-pool / smoke-subset split (must match tools/report.py)
+val_split: 0.2
+csv_split_seed: 42
+
+# Experiment logging: tensorboard | wandb | both
+logger: both
+project: rfdetr-plus
+wandb_entity: meero_rd # W&B team/org to log under
+log_images: true # log augmented-input + val GT/pred box overlays to W&B
+log_images_count: 8
